@@ -63,6 +63,7 @@ class AnthropicClient(LLMClient):
         auth_token: str | None = None,
         is_fallback: bool = False,
         timeout: float = 120.0,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
         kwargs: dict[str, Any] = {"timeout": timeout}
         if base_url:
@@ -71,6 +72,10 @@ class AnthropicClient(LLMClient):
             kwargs["auth_token"] = auth_token
         if api_key:
             kwargs["api_key"] = api_key
+        # 4.x: 中转代理常按 User-Agent / x-app / anthropic-beta 等 header 过滤
+        # 客户端类型；这里支持配置注入，让链路可适配各种 "Claude Code only" 池子
+        if extra_headers:
+            kwargs["default_headers"] = dict(extra_headers)
 
         self._client = anthropic.AsyncAnthropic(**kwargs)
         self.model = model

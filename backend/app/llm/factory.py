@@ -10,6 +10,7 @@ models.yaml 格式见 backend/config/models.example.yaml + docs/AGENT_DESIGN.md�
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -117,6 +118,48 @@ def _build_fallback(cfg: dict[str, Any]) -> LLMClient | None:
     return _build_client(fb, is_fallback=True)
 
 
+_ENV_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_env_refs(value: str) -> str:
+    """把 ${VAR} 占位符替换为环境变量值；未设的变量保留原 ${VAR}。
+
+    用于 extra_headers 这种"想把 token 放 .env、把 header 模板放 yaml"的场景。
+    """
+    def repl(m: re.Match[str]) -> str:
+        key = m.group(1)
+        v = _env_or(key)
+        return v if v is not None else m.group(0)
+    return _ENV_REF_RE.sub(repl, value)
+
+
+def _resolve_extra_headers(raw: Any) -> dict[str, str] | None:
+    """解析 extra_headers 配置。
+
+    - None / 缺省 → None
+    - dict[str, str/int/bool] → {str: str}（值若为非 str 强转）
+    - 其它类型 → ModelsYamlError
+    - 值中的 ${VAR} 占位符替换为 .env / 进程环境的明文
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ModelsYamlError(
+            f"extra_headers must be a mapping, got {type(raw).__name__}",
+        )
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not k:
+            raise ModelsYamlError(
+                f"extra_headers keys must be non-empty strings, got {k!r}",
+            )
+        if v is None:
+            continue
+        sv = str(v) if not isinstance(v, str) else v
+        out[k] = _expand_env_refs(sv)
+    return out or None
+
+
 def _build_client(cfg: dict[str, Any], *, is_fallback: bool) -> LLMClient:
     """统一构造（primary + fallback 同 schema）。
 
@@ -132,6 +175,7 @@ def _build_client(cfg: dict[str, Any], *, is_fallback: bool) -> LLMClient:
     """
     provider = cfg.get("provider", "")
     label = cfg.get("provider_label") or provider  # 区分 deepseek 走哪条路
+    extra_headers = _resolve_extra_headers(cfg.get("extra_headers"))
     if provider in ("anthropic", "deepseek"):
         return AnthropicClient(
             model=cfg["model"],
@@ -140,6 +184,7 @@ def _build_client(cfg: dict[str, Any], *, is_fallback: bool) -> LLMClient:
             base_url=_env_or(cfg.get("base_url_env")) or cfg.get("base_url"),
             auth_token=_env_or(cfg.get("auth_token_env")),
             is_fallback=is_fallback,
+            extra_headers=extra_headers,
         )
     if provider in ("openai", "deepseek_openai"):
         return OpenAIClient(
@@ -148,6 +193,7 @@ def _build_client(cfg: dict[str, Any], *, is_fallback: bool) -> LLMClient:
             api_key=_env_or(cfg.get("api_key_env")),
             base_url=_env_or(cfg.get("base_url_env")) or cfg.get("base_url"),
             is_fallback=is_fallback,
+            extra_headers=extra_headers,
         )
     raise ModelsYamlError(f"unsupported provider {provider!r}")
 
@@ -162,12 +208,33 @@ def _build_retry(cfg: dict[str, Any]) -> RetryConfig:
 
 
 def build_client(agent_name: AgentName) -> FallbackLLMClient:
-    """根据 models.yaml 中的 agent 配置返回带 retry+fallback 的 client。"""
+    """根据 models.yaml 中的 agent 配置返回带 retry+fallback 的 client。
+
+    Kill-switch（4.x）：当 settings.disable_anthropic_primary=True 且 agent 的
+    primary 是 anthropic 时，跳过整条 anthropic chain，把 fallback (DeepSeek)
+    提升为 primary（无下一层 fallback）。无 fallback 配置时报错。
+    用于中转代理账号池失效时止血，避免每个 issue 都白等 9 次 retry。
+    """
     data = _load_yaml()
     agents = data.get("agents", {})
     if agent_name not in agents:
         raise ModelsYamlError(f"agent {agent_name!r} not configured in models.yaml")
     cfg = agents[agent_name]
+
+    if get_settings().disable_anthropic_primary and cfg.get("provider") == "anthropic":
+        fb_cfg = cfg.get("fallback") or {}
+        if not fb_cfg.get("enabled"):
+            raise ModelsYamlError(
+                f"agent {agent_name!r}: DISABLE_ANTHROPIC_PRIMARY=true but no "
+                f"enabled fallback configured — cannot promote",
+            )
+        # fallback config 升级为 primary；is_fallback=False 让上层不再标记为 fallback
+        promoted = _build_client(fb_cfg, is_fallback=False)
+        return FallbackLLMClient(
+            primary=[promoted],
+            fallback=None,
+            retry=_build_retry(cfg),
+        )
 
     return FallbackLLMClient(
         primary=_build_primary_chain(cfg),

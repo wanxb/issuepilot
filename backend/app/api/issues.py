@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
@@ -21,7 +20,7 @@ from app.models.evaluation import Evaluation
 from app.models.issue import Issue
 from app.models.pull_request import PullRequest
 from app.models.repository import Repository
-from app.schemas.decide import DecideRequest, PRClosedDecideRequest
+from app.schemas.decide import DecideRequest, PRClosedDecideRequest, StalledDecideRequest
 from app.schemas.issue import IssueListItem, IssueListResponse
 from app.services.issue_service import (
     InvalidDecisionError,
@@ -229,6 +228,139 @@ async def decide(
     if dev_task is not None:
         item.active_dev_task_id = dev_task.id
     return item
+
+
+# ---------------------------------------------------------------------------
+# 4.x: 卡住项人工决定 —— restart_dev | archive
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/{issue_id}/stalled-decide",
+    response_model=IssueListItem,
+    responses={
+        404: {"description": "Issue not found"},
+        409: {"description": "Issue not in a recoverable stalled state"},
+        422: {"description": "Unknown action"},
+    },
+)
+async def stalled_decide(
+    issue_id: uuid.UUID,
+    payload: StalledDecideRequest,
+    session: AsyncSession = Depends(get_session),
+) -> IssueListItem:
+    """人工处理卡住项：
+
+    - DEV_FAILED：开发失败但仍值得重试
+    - IN_REVIEW：评审已完成但 PR 前置条件失败（常见：branch_pushed=false）
+    """
+    svc = IssueService(session)
+    try:
+        issue = await svc.get(issue_id)
+    except IssueNotFoundError as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "ISSUE_NOT_FOUND", "message": str(e)},
+        ) from e
+
+    if issue.status not in {IssueStatus.DEV_FAILED, IssueStatus.IN_REVIEW}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "INVALID_STATE",
+                "message": (
+                    "stalled-decide only works on DEV_FAILED or IN_REVIEW issues; "
+                    f"current={issue.status.value}"
+                ),
+                "current": issue.status.value,
+            },
+        )
+
+    dev_task: DevTask | None = None
+    try:
+        if payload.action == "archive":
+            await svc.mark_archived(issue, reason="user_archived_stalled_issue")
+        elif payload.action == "restart_dev":
+            count = (await session.execute(
+                select(func.count(DevTask.id)).where(DevTask.issue_id == issue.id)
+            )).scalar_one()
+            dev_task = DevTask(
+                issue_id=issue.id,
+                attempt_number=int(count) + 1,
+                status=DevTaskStatus.PENDING,
+                review_context=_build_stalled_review_context(issue.status),
+            )
+            session.add(dev_task)
+            await session.flush()
+            await svc.re_queue_dev(issue)
+        elif payload.action == "retry_pr":
+            if issue.status != IssueStatus.IN_REVIEW:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "INVALID_STATE",
+                        "message": "retry_pr only works on IN_REVIEW issues",
+                        "current": issue.status.value,
+                    },
+                )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "code": "INVALID_ACTION",
+                    "message": f"unknown action: {payload.action!r}",
+                },
+            )
+
+        await session.commit()
+    except InvalidTransitionError as e:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "INVALID_STATE_TRANSITION",
+                "message": str(e),
+                "from_state": e.from_state.value,
+                "to_state": e.to_state.value,
+            },
+        ) from e
+
+    if payload.action == "retry_pr":
+        celery_app.send_task(
+            "app.workers.review_worker.retry_submit_pr",
+            args=[str(issue.id)],
+            queue="review_queue",
+        )
+    elif dev_task is not None:
+        celery_app.send_task(
+            "app.workers.dev_worker.develop_issue",
+            args=[str(issue.id), str(dev_task.id)],
+            queue="dev_queue",
+        )
+
+    fresh = await svc.get(issue.id)
+    item = IssueListItem.model_validate(fresh)
+    if dev_task is not None:
+        item.active_dev_task_id = dev_task.id
+    return item
+
+
+def _build_stalled_review_context(status_value: IssueStatus) -> str:
+    if status_value == IssueStatus.IN_REVIEW:
+        return (
+            "Previous attempt reached review approval but did not create a PR, "
+            "most likely because the branch was not pushed to a writable fork. "
+            "Re-apply the minimal fix, run focused tests, commit, and ensure the "
+            "branch push succeeds. If push still fails, report_failure with the "
+            "exact GitHub permission error."
+        )
+    return (
+        "Previous Agent B attempt failed before a usable completion report. "
+        "Avoid repeating the same approach. Keep the change focused, run the "
+        "smallest relevant tests, and call report_completion when done. If the "
+        "issue is too broad or blocked by unavailable external services, call "
+        "report_failure with a clear reason."
+    )
 
 
 # ---------------------------------------------------------------------------

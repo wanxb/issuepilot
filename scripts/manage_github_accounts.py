@@ -31,6 +31,13 @@ def _mask(token: str) -> str:
     return token[:4] + "..." + token[-4:]
 
 
+def _one_line(text: str | None, *, max_len: int = 48) -> str:
+    if not text:
+        return "-"
+    compact = " ".join(text.split())
+    return compact if len(compact) <= max_len else compact[: max_len - 3] + "..."
+
+
 async def _cmd_list() -> int:
     from app.db.database import session_scope
     from app.services.github_account_service import GitHubAccountService
@@ -40,14 +47,18 @@ async def _cmd_list() -> int:
     if not rows:
         print("(no github_accounts)")
         return 0
-    print(f"{'ID':<38} {'NAME':<20} {'ROLE':<10} {'EN':<3} {'USER':<20} {'TOKEN':<14} LAST_USED")
+    print(
+        f"{'ID':<38} {'NAME':<20} {'ROLE':<10} {'EN':<3} "
+        f"{'USER':<20} {'TOKEN':<14} {'LAST_USED':<26} NOTES"
+    )
     for r in rows:
         print(
             f"{str(r.id):<38} {r.name:<20} {r.role:<10} "
             f"{('Y' if r.enabled else 'n'):<3} "
             f"{(r.username or '-'):<20} "
             f"{_mask(r.token):<14} "
-            f"{r.last_used_at.isoformat() if r.last_used_at else '-'}"
+            f"{(r.last_used_at.isoformat() if r.last_used_at else '-'):<26} "
+            f"{_one_line(r.notes)}"
         )
     return 0
 

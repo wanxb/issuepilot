@@ -82,6 +82,24 @@ async def test_create_pr_branch_missing(respx_mock: respx.Router) -> None:
 
 @pytest.mark.asyncio
 @respx.mock(base_url=GITHUB_API_BASE)
+async def test_create_pr_branch_check_auth_error_is_not_branch_missing(
+    respx_mock: respx.Router,
+) -> None:
+    respx_mock.get("/repos/dev/r/branches/feat").mock(
+        return_value=Response(401, json={"message": "Bad credentials"})
+    )
+    svc = PRService(dev_token="t-abc")
+    with pytest.raises(PRCreationError) as exc:
+        await svc.create_pr(
+            base_repo="o/r", base_branch="main",
+            head_repo="dev/r", head_branch="feat",
+            title="t", body="b",
+        )
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+@respx.mock(base_url=GITHUB_API_BASE)
 async def test_create_pr_duplicate(respx_mock: respx.Router) -> None:
     respx_mock.get("/repos/dev/r/branches/feat").mock(
         return_value=Response(200, json={"name": "feat"})

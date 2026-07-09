@@ -82,6 +82,10 @@ class PRService:
             dev_token=s.github_dev_token.get_secret_value() if s.github_dev_token else None,
         )
 
+    @classmethod
+    def from_token(cls, dev_token: str | None) -> PRService:
+        return cls(dev_token=dev_token)
+
     # ---- 帮助方法 ----
 
     async def get_default_branch(self, owner: str, repo: str) -> str:
@@ -102,7 +106,14 @@ class PRService:
             return False
         async with self._client() as cli:
             resp = await cli.get(f"/repos/{owner}/{repo}/branches/{branch}")
-            return resp.status_code == 200
+            if resp.status_code == 200:
+                return True
+            if resp.status_code == 404:
+                return False
+            raise PRCreationError(
+                f"branch check {resp.status_code}: {resp.text[:300]}",
+                status_code=resp.status_code,
+            )
 
     # ---- 主流程 ----
 

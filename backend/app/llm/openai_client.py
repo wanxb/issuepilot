@@ -45,6 +45,7 @@ class OpenAIClient(LLMClient):
         base_url: str | None = None,
         is_fallback: bool = False,
         timeout: float = 120.0,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
         if not api_key:
             raise ValueError(
@@ -53,13 +54,17 @@ class OpenAIClient(LLMClient):
         self.model = model
         self.provider = provider_label
         self.is_fallback = is_fallback
+        headers: dict[str, str] = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "IssuePilot/0.1",
+        }
+        # 4.x: 与 AnthropicClient 对齐 — 允许配置注入 header（中转代理过滤客户端）
+        if extra_headers:
+            headers.update(extra_headers)
         self._client = httpx.AsyncClient(
             base_url=base_url or DEFAULT_BASE_URL,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "User-Agent": "IssuePilot/0.1",
-            },
+            headers=headers,
             timeout=timeout,
         )
 

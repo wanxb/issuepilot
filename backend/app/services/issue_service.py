@@ -29,6 +29,7 @@ _ALLOWED_FROM: dict[IssueStatus, set[IssueStatus]] = {
         IssueStatus.PENDING_DECISION,
         IssueStatus.REVIEW_REJECTED,
         IssueStatus.DEV_FAILED,
+        IssueStatus.IN_REVIEW,
         IssueStatus.PR_CLOSED,
     },
     IssueStatus.IN_DEV: {IssueStatus.QUEUED_DEV},
@@ -45,6 +46,8 @@ _ALLOWED_FROM: dict[IssueStatus, set[IssueStatus]] = {
         IssueStatus.PR_CLOSED,
         IssueStatus.PR_MERGED,
         IssueStatus.REVIEW_REJECTED,  # 2.3: Agent C → B 退回超限
+        IssueStatus.DEV_FAILED,
+        IssueStatus.IN_REVIEW,
     },
 }
 
@@ -180,7 +183,12 @@ class IssueService:
         return result
 
     async def re_queue_dev(self, issue: Issue) -> Issue:
-        """REVIEW_REJECTED → QUEUED_DEV（Agent C 退回 → 重入开发）。"""
+        """重新进入开发队列。
+
+        常规路径：REVIEW_REJECTED / DEV_FAILED / PR_CLOSED → QUEUED_DEV。
+        4.x 运维恢复路径：IN_REVIEW 且 PR 创建前卡住（如 branch_pushed=false）
+        时，也允许人工重新开发。
+        """
         return await self.transition(issue, to=IssueStatus.QUEUED_DEV)
 
     async def finish_analyzing(

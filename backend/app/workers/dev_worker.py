@@ -48,10 +48,14 @@ from app.models.enums import (
 from app.models.issue import Issue
 from app.sandbox.manager import SandboxError, SandboxManager
 from app.services import dev_log_service
-from app.services.github_service import GitHubService, GitHubServiceError
+from app.services.github_account_service import GitHubAccountService
+from app.services.github_service import (
+    GitHubService,
+    GitHubServiceError,
+    is_bad_credentials_error,
+)
 from app.services.issue_service import (
     InvalidTransitionError,
-    IssueNotFoundError,
     IssueService,
 )
 from app.workers.celery_app import celery_app
@@ -167,13 +171,41 @@ async def _setup_phase(
         # 生成分支名
         branch_name = GitHubService.generate_branch_name(issue.github_number, issue.title)
 
-        # Fork repo（如果配置了 dev token）
-        github_svc = GitHubService.from_settings()
+        # Fork repo（优先用 3.3 dev 账号池；无账号时回退 .env GITHUB_DEV_TOKEN）
+        token_val = settings.github_token.get_secret_value() if settings.github_token else ""
+        fallback_dev_token = (
+            settings.github_dev_token.get_secret_value() if settings.github_dev_token else ""
+        )
+        dev_token_val = fallback_dev_token
+        account_svc = GitHubAccountService(s)
+        dev_account = await account_svc.pick(
+            role="dev",
+            sticky_key=repo.full_name,
+        )
+        if dev_account is not None:
+            dev_token_val = dev_account.token
+            log.info(
+                "dev_worker.github_account_selected",
+                issue_id=str(issue_id),
+                account=dev_account.name,
+                username=dev_account.username,
+                repo=repo.full_name,
+            )
+
+        github_svc = GitHubService.from_tokens(
+            dev_token=dev_token_val or None,
+            token=token_val or None,
+        )
         forked_repo = repo.full_name
         try:
             forked_repo = await github_svc.fork_repo(repo.full_name)
         except GitHubServiceError as e:
             log.warning("dev_worker.fork_failed", error=str(e), fallback=repo.full_name)
+            if dev_account is not None and is_bad_credentials_error(e):
+                await account_svc.mark_auth_failed(
+                    dev_account.id,
+                    reason=f"fork {repo.full_name} failed: {str(e)[:200]}",
+                )
 
         # 构造 AgentBInput
         eval_summary = (evaluation.summary if evaluation else "") or ""
@@ -202,12 +234,6 @@ async def _setup_phase(
             image_prefix=settings.sandbox_image_prefix,
             primary_language=repo.primary_language,
             image_exists_check=_sandbox.image_exists,
-        )
-
-        # 构造容器 env
-        token_val = settings.github_token.get_secret_value() if settings.github_token else ""
-        dev_token_val = (
-            settings.github_dev_token.get_secret_value() if settings.github_dev_token else ""
         )
 
         # 2.3: 任务级 fallback —— retry 时切到 models.yaml.agent_b.fallback

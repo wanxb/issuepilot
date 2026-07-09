@@ -17,13 +17,18 @@ class TestStateMachineWhitelist:
     def test_pending_decision_only_from_analyzing(self) -> None:
         assert _ALLOWED_FROM[IssueStatus.PENDING_DECISION] == {IssueStatus.ANALYZING}
 
-    def test_queued_dev_has_4_entry_points(self) -> None:
+    def test_queued_dev_has_recovery_entry_points(self) -> None:
         assert _ALLOWED_FROM[IssueStatus.QUEUED_DEV] == {
             IssueStatus.PENDING_DECISION,
             IssueStatus.REVIEW_REJECTED,
             IssueStatus.DEV_FAILED,
+            IssueStatus.IN_REVIEW,
             IssueStatus.PR_CLOSED,
         }
+
+    def test_archive_accepts_stalled_states(self) -> None:
+        assert IssueStatus.DEV_FAILED in _ALLOWED_FROM[IssueStatus.ARCHIVED]
+        assert IssueStatus.IN_REVIEW in _ALLOWED_FROM[IssueStatus.ARCHIVED]
 
     def test_archived_terminal_only(self) -> None:
         assert IssueStatus.ARCHIVED not in {

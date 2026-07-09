@@ -62,6 +62,16 @@ class Settings(BaseSettings):
     # 4.x: Agent A 评分 < 6.5（is_worth_developing=false）自动 IGNORED，
     # 不再卡在 PENDING_DECISION 列表里需要人工 ignore。可通过环境变量关闭。
     auto_ignore_low_score: bool = True
+
+    # 4.x: 整体禁用 Anthropic primary chain。当中转代理账号池失效时打开，让 factory
+    # 把 fallback (DeepSeek) 直接提升为 primary，跳过整条 anthropic chain，避免每
+    # 个 issue 都白白等 3 个模型 × 3 次 retry 的 503。
+    # 仅对 provider=anthropic 的 agent 生效；其他 provider 不受影响。
+    disable_anthropic_primary: bool = False
+
+    # 4.x: 定时抓取每天新增 CRAWL issue 全局上限（UTC 日切）。手动 URL 抓取不受
+    # 影响。设 0 关闭限制。默认 5：避免后台 cron 一次灌爆 analyze_queue。
+    daily_crawl_issue_cap: int = 5
     sandbox_cache_dir: str = "./.sandbox_cache"
     sandbox_workspace_dir: str = "./.sandbox_workspaces"
 

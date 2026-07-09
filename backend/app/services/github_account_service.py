@@ -89,6 +89,30 @@ class GitHubAccountService:
         await self._s.flush()
         return row
 
+    async def mark_auth_failed(
+        self,
+        account_id: uuid.UUID,
+        *,
+        reason: str,
+    ) -> Optional[GitHubAccount]:
+        """Disable an account after GitHub confirms its token is invalid."""
+        row = await self._s.get(GitHubAccount, account_id)
+        if row is None:
+            return None
+
+        now = datetime.now(timezone.utc).isoformat()
+        row.enabled = False
+        note = f"[{now}] auto-disabled: {reason[:300]}"
+        row.notes = note if not row.notes else f"{row.notes}\n{note}"
+        await self._s.flush()
+        log.warning(
+            "github_account.auth_failed_disabled",
+            account=row.name,
+            username=row.username,
+            reason=reason[:200],
+        )
+        return row
+
     # ---- 选择 ----
 
     async def pick(

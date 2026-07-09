@@ -15,6 +15,7 @@ import type {
   PRClosedAction,
   PRFinalOutcome,
   PullRequestView,
+  StalledAction,
 } from "@/lib/types";
 
 const POLL_MS = 5_000;
@@ -23,8 +24,9 @@ const POLL_MS = 5_000;
 const STATUS_PRESETS: Array<{ label: string; values: string[] }> = [
   { label: "待评估", values: ["DISCOVERED", "ANALYZING"] },
   { label: "待决策", values: ["PENDING_DECISION"] },
-  { label: "开发中", values: ["QUEUED_DEV", "IN_DEV", "DEV_TESTING", "DEV_FAILED"] },
-  { label: "评审中", values: ["QUEUED_REVIEW", "IN_REVIEW", "REVIEW_REJECTED"] },
+  { label: "开发中", values: ["QUEUED_DEV", "IN_DEV", "DEV_TESTING"] },
+  { label: "评审中", values: ["QUEUED_REVIEW", "IN_REVIEW"] },
+  { label: "需处理", values: ["DEV_FAILED", "REVIEW_REJECTED"] },
   { label: "PR 中", values: ["PR_SUBMITTED"] },
   { label: "已完成", values: ["PR_MERGED", "PR_CLOSED", "ARCHIVED", "IGNORED"] },
 ];
@@ -393,6 +395,9 @@ function IssueRow({ item, onDecided }: IssueRowProps) {
             {item.status === "PENDING_DECISION" && (
               <DecideActions item={item} onDecided={onDecided} />
             )}
+            {(item.status === "DEV_FAILED" || item.status === "IN_REVIEW") && (
+              <StalledActions item={item} onDecided={onDecided} />
+            )}
           </CardContent>
         )}
         {/* 开发进度日志（IN_DEV / DEV_TESTING 状态时展示） */}
@@ -529,6 +534,63 @@ function PRClosedActions({ item, onDecided }: IssueRowProps) {
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
       <span className="text-xs text-muted-foreground">PR 已关闭，下一步：</span>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() => void go("restart_dev")}
+        disabled={submitting !== null}
+      >
+        {submitting === "restart_dev" ? "提交中..." : "重新开发"}
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => void go("archive")}
+        disabled={submitting !== null}
+      >
+        {submitting === "archive" ? "提交中..." : "归档"}
+      </Button>
+      {error && <span className="text-xs text-destructive">{error}</span>}
+    </div>
+  );
+}
+
+function StalledActions({ item, onDecided }: IssueRowProps) {
+  const [submitting, setSubmitting] = useState<StalledAction | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const label = item.status === "IN_REVIEW" ? "评审后未提交 PR" : "开发失败";
+
+  async function go(action: StalledAction) {
+    setSubmitting(action);
+    setError(null);
+    try {
+      const updated = await api.stalledDecide(item.id, action);
+      onDecided?.(updated);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? `[${err.detail.code}] ${err.detail.message}`
+          : err instanceof Error
+            ? err.message
+            : "操作失败",
+      );
+    } finally {
+      setSubmitting(null);
+    }
+  }
+
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+      <span className="text-xs text-muted-foreground">{label}，下一步：</span>
+      {item.status === "IN_REVIEW" && (
+        <Button
+          size="sm"
+          onClick={() => void go("retry_pr")}
+          disabled={submitting !== null}
+        >
+          {submitting === "retry_pr" ? "提交中..." : "提交 PR"}
+        </Button>
+      )}
       <Button
         size="sm"
         variant="outline"

@@ -20,8 +20,9 @@ interface StatsData {
 // 状态分组（与 Issue 状态机 + 看板色彩一致）
 const STATUS_GROUPS: Array<{ label: string; statuses: string[]; cls: string }> = [
   { label: "待处理", statuses: ["DISCOVERED", "ANALYZING", "PENDING_DECISION"], cls: "text-foreground" },
-  { label: "开发中", statuses: ["QUEUED_DEV", "IN_DEV", "DEV_TESTING", "DEV_FAILED"], cls: "text-amber-600 dark:text-amber-500" },
-  { label: "评审中", statuses: ["QUEUED_REVIEW", "IN_REVIEW", "REVIEW_REJECTED"], cls: "text-blue-600 dark:text-blue-400" },
+  { label: "开发中", statuses: ["QUEUED_DEV", "IN_DEV", "DEV_TESTING"], cls: "text-amber-600 dark:text-amber-500" },
+  { label: "评审中", statuses: ["QUEUED_REVIEW", "IN_REVIEW"], cls: "text-blue-600 dark:text-blue-400" },
+  { label: "需处理", statuses: ["DEV_FAILED", "REVIEW_REJECTED"], cls: "text-destructive" },
   { label: "已提 PR", statuses: ["PR_SUBMITTED"], cls: "text-violet-600 dark:text-violet-400" },
   { label: "成功合并", statuses: ["PR_MERGED"], cls: "text-emerald-600 dark:text-emerald-400" },
   { label: "已关闭/归档", statuses: ["PR_CLOSED", "IGNORED", "ARCHIVED"], cls: "text-muted-foreground" },
@@ -62,7 +63,7 @@ export function StatsOverview() {
   const closed = data.this_week_pr["CLOSED_BY_MAINTAINER"] ?? 0;
 
   return (
-    <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-6">
+    <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-7">
       {STATUS_GROUPS.map((g) => (
         <Card key={g.label} label={g.label} value={sumGroup(g)} valueCls={g.cls} />
       ))}

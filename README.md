@@ -6,25 +6,43 @@
 
 ---
 
+## 当前状态
+
+核心流水线已完成：Crawler / Agent A / Agent B / Agent C / Agent D / PR Webhook / 学习闭环 / 看板都已落地。
+
+- **Phase 1 MVP：** 已完成，真实 dry run 跑通 Issue → 评估 → 开发 → 评审 → PR 链路
+- **Phase 2 稳定性：** 已完成，多语言沙箱、重试兜底、Webhook 回放、看板完善、成本统计已落地
+- **Phase 3 质量与扩展：** 已完成，Eval Golden Set、周报、Agent B 能力增强、多 GitHub 账号、黑名单、报告导出已落地
+- **Phase 4.1-4.3 抓取优化：** 已完成，领域定向抓取、多模型轮换、低分自动归档已落地
+- **当前开发重点：** 运营稳定性与成本控制，例如 LLM 代理止血开关、extra headers 适配、每日自动抓取 issue 上限
+
+详细里程碑以 [Roadmap](ROADMAP.md) 为准。
+
+---
+
 ## 工作流程
 
 ```
-Crawler（每日定时）→ Agent A 价值评估 → 看板展示
+Crawler（每日定时 / 手动 URL）→ Agent D 生成 repo profile
+  → Agent A 价值评估 → 看板展示
   → [你] 选择 Issue 开发
-  → Agent B 在 Docker 沙箱中开发 + 自测
-  → Agent C 代码评审
+  → Agent B 在 Docker 沙箱中开发 + 自测（注入 profile）
+  → Agent C 代码评审（对比 profile）
   → 通过：自动提交 PR
   → 未通过：退回 Agent B（最多 3 次循环）
+  → Webhook 记录 PR merged / closed / review / comment
   → PR 被关闭：[你] 决定是否重新开发
 ```
 
-## 三个 Agent
+## Agent 与辅助组件
 
-| Agent | 职责 | 运行方式 |
-|-------|------|----------|
+| 组件 | 职责 | 运行方式 |
+|------|------|----------|
 | **Agent A** | Issue 价值评估（5 维度评分） | Celery Worker + LLM |
 | **Agent B** | 代码开发 + 自测（Clone→实现→测试→Commit） | Docker 沙箱 + Claude Code CLI |
-| **Agent C** | 代码评审 + PR 生成 | Celery Worker + LLM |
+| **Agent C** | 代码评审，评审通过后触发 PR 创建 | Celery Worker + LLM |
+| **Agent D** | 异步生成 repo profile，供 B/C 注入代码风格与贡献指南 | Celery Worker + LLM |
+| **RejectionClassifier** | 将 maintainer review / comment / close 文本分类为结构化退回原因 | Celery Worker + LLM |
 
 ---
 
@@ -40,13 +58,18 @@ docker compose up postgres redis -d
 
 # 初始化数据库
 cd backend && uv sync && uv run alembic upgrade head
+cd ..
 
-# 构建 Agent B 沙箱镜像
-./scripts/build_sandboxes.sh
+# 构建 Agent B 多语言沙箱镜像
+bash scripts/build_sandbox_images.sh
 
-# 启动（三个终端）
-uv run uvicorn app.main:app --reload
-uv run celery -A app.workers.celery_app worker --loglevel=info
+# 启动 API（终端 1）
+cd backend && uv run uvicorn app.main:app --reload
+
+# 启动 Worker（终端 2）
+cd backend && uv run celery -A app.workers.celery_app worker --loglevel=info
+
+# 启动前端（终端 3）
 cd frontend && npm install && npm run dev
 ```
 
@@ -79,4 +102,4 @@ cd frontend && npm install && npm run dev
 
 ---
 
-当前阶段：**文档完成，待开发 — 从 ROADMAP 里程碑 1.0（Agent B PoC）开始**
+当前阶段：**核心自动化流水线完成，正在做 4.x 运营稳定性、抓取控制和成本控制优化。**

@@ -108,6 +108,7 @@ export interface ManualSubmitResponse {
 
 export type DecideAction = "ignore" | "start_dev";
 export type PRClosedAction = "restart_dev" | "archive";
+export type StalledAction = "restart_dev" | "retry_pr" | "archive";
 
 export interface IssueDetailDevTask {
   id: string;

@@ -13,6 +13,7 @@ import type {
   IssueDetailRejection,
   IssueDetailReviewTask,
   PRClosedAction,
+  StalledAction,
 } from "@/lib/types";
 
 const DEV_STEPS = ["ANALYZE", "PLAN", "IMPLEMENT", "TEST", "COMMIT"];
@@ -116,6 +117,29 @@ export default function IssueDetailPage() {
     [id, fetchOnce],
   );
 
+  const doStalledDecide = useCallback(
+    async (action: StalledAction) => {
+      if (!id) return;
+      setActing(action);
+      setActionError(null);
+      try {
+        await api.stalledDecide(id, action);
+        await fetchOnce();
+      } catch (err) {
+        setActionError(
+          err instanceof ApiError
+            ? `[${err.detail.code}] ${err.detail.message}`
+            : err instanceof Error
+              ? err.message
+              : "操作失败",
+        );
+      } finally {
+        setActing(null);
+      }
+    },
+    [id, fetchOnce],
+  );
+
   if (error) {
     return <main className="container py-8"><p className="text-destructive">{error}</p></main>;
   }
@@ -124,7 +148,6 @@ export default function IssueDetailPage() {
   }
 
   const latestDev = data.dev_tasks[data.dev_tasks.length - 1] ?? null;
-  const latestReview = data.review_tasks[data.review_tasks.length - 1] ?? null;
 
   return (
     <main className="container py-8 space-y-6">
@@ -171,6 +194,35 @@ export default function IssueDetailPage() {
                 size="sm"
                 variant="ghost"
                 onClick={() => void doPRClosedDecide("archive")}
+                disabled={acting !== null}
+              >
+                {acting === "archive" ? "提交中..." : "归档"}
+              </Button>
+            </>
+          )}
+          {(data.status === "DEV_FAILED" || data.status === "IN_REVIEW") && (
+            <>
+              {data.status === "IN_REVIEW" && (
+                <Button
+                  size="sm"
+                  onClick={() => void doStalledDecide("retry_pr")}
+                  disabled={acting !== null}
+                >
+                  {acting === "retry_pr" ? "提交中..." : "提交 PR"}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void doStalledDecide("restart_dev")}
+                disabled={acting !== null}
+              >
+                {acting === "restart_dev" ? "提交中..." : "重新开发"}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void doStalledDecide("archive")}
                 disabled={acting !== null}
               >
                 {acting === "archive" ? "提交中..." : "归档"}

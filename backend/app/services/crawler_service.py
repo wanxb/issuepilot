@@ -17,9 +17,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.github.client import (
     GitHubClient,
     RateLimitedError,
@@ -124,6 +125,9 @@ class TargetCrawlOutcome:
     failures: dict[str, str] = field(default_factory=dict)  # repo -> error
     # 待 commit 后由 caller 入队的 issue 列表，避免 analyze_worker 比 commit 更快
     pending_analyze_ids: list[uuid.UUID] = field(default_factory=list)
+    # 4.x: 命中 daily_crawl_issue_cap 而被跳过的 repo 数（不算失败）
+    repos_skipped_by_cap: int = 0
+    daily_cap_hit: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +257,42 @@ class CrawlerService:
         accepted_domains: list[str] = spec.get("domains") or []
         domain_enabled = bool(accepted_domains)
 
-        for full_name in repo_full_names:
+        # 4.x: 全局每日 CRAWL issue 上限（UTC 日切）。budget=None 表示不限制
+        cap = get_settings().daily_crawl_issue_cap
+        budget: int | None = None
+        used_before: int = 0
+        cap_hit_at_start = False
+        if cap > 0:
+            today_utc = datetime.now(timezone.utc).replace(
+                hour=0, minute=0, second=0, microsecond=0,
+            )
+            used_before = (await self._s.scalar(
+                select(func.count(Issue.id)).where(
+                    Issue.source == IssueSource.CRAWL,
+                    Issue.created_at >= today_utc,
+                ),
+            )) or 0
+            budget = max(0, cap - used_before)
+            if budget == 0:
+                cap_hit_at_start = True
+                log.info(
+                    "crawler.daily_cap_hit_at_start",
+                    target_id=str(target_id),
+                    cap=cap, used_before=used_before,
+                )
+
+        # 4.x: 一开始就触顶 → 跳过整个循环（节省 GitHub API 配额）
+        if cap_hit_at_start:
+            outcome.daily_cap_hit = True
+            outcome.repos_skipped_by_cap = len(repo_full_names)
+            repo_full_names = []  # 让 for 循环空跑
+
+        for idx, full_name in enumerate(repo_full_names):
+            # 4.x: budget 中段耗尽 → break，剩余 repo 不浪费 GitHub API 配额
+            if budget is not None and budget <= 0:
+                outcome.daily_cap_hit = True
+                outcome.repos_skipped_by_cap = len(repo_full_names) - idx
+                break
             try:
                 owner, name = full_name.split("/", 1)
             except ValueError:
@@ -305,15 +344,22 @@ class CrawlerService:
                 gh_issues = await self._gh.list_open_issues(
                     owner, name, max_count=max_issues_per_repo,
                 )
-                new_c, reused_c, _skipped, new_ids = await self._upsert_issues(
+                new_c, reused_c, skipped_c, new_ids = await self._upsert_issues(
                     repo, gh_issues,
                     job_id=job.id, source=IssueSource.CRAWL,
                     enqueue_now=False,            # 2.2: 延迟到 commit 后
+                    daily_budget=budget,
                 )
                 outcome.issues_enqueued += new_c
                 outcome.issues_reused += reused_c
                 outcome.repos_succeeded += 1
                 outcome.pending_analyze_ids.extend(new_ids)
+                # 4.x: 此 repo 里有 issue 因 cap 被跳过 → 标记触顶
+                if skipped_c.get("daily_cap", 0) > 0:
+                    outcome.daily_cap_hit = True
+                # 同步外层 budget；下个 repo 进 _upsert_issues 时拿到新值
+                if budget is not None:
+                    budget = max(0, budget - new_c)
             except Exception as e:
                 outcome.failures[full_name] = str(e)[:200]
                 outcome.repos_failed += 1
@@ -321,8 +367,20 @@ class CrawlerService:
                             repo=full_name, error=str(e))
 
         elapsed = round(time.perf_counter() - t0, 2)
-        # 状态：全失败 → FAILED；有 failure 但 succeeded>0 → PARTIAL；否则 SUCCEEDED
-        if outcome.repos_succeeded == 0 and outcome.repos_attempted > 0:
+        # 状态：
+        #   - cap 一开始就触顶（repos_attempted>0 但全部被 cap 跳过）→ SUCCEEDED + cap_hit
+        #   - 全失败（无 cap 跳过、succeeded=0）→ FAILED
+        #   - 有 failure 但 succeeded>0 → PARTIAL
+        #   - 其它 → SUCCEEDED
+        no_real_failures = not outcome.failures
+        all_capped = (
+            outcome.repos_attempted > 0
+            and outcome.repos_succeeded == 0
+            and outcome.repos_skipped_by_cap == outcome.repos_attempted
+        )
+        if all_capped:
+            job.status = CrawlStatus.SUCCEEDED
+        elif outcome.repos_succeeded == 0 and outcome.repos_attempted > 0:
             job.status = CrawlStatus.FAILED
         elif outcome.failures:
             job.status = CrawlStatus.PARTIAL
@@ -338,6 +396,11 @@ class CrawlerService:
             "issues_enqueued": outcome.issues_enqueued,
             "issues_reused": outcome.issues_reused,
             "failures": outcome.failures,
+            # 4.x: 每日 cap 可观测字段
+            "daily_cap": cap,
+            "daily_used_before": used_before,
+            "daily_cap_hit": outcome.daily_cap_hit,
+            "repos_skipped_by_cap": outcome.repos_skipped_by_cap,
         }
         log.info("crawler.target_done",
                  target_id=str(target_id), **{
@@ -551,11 +614,22 @@ class CrawlerService:
         job_id: uuid.UUID,
         source: IssueSource,
         enqueue_now: bool = True,
+        daily_budget: int | None = None,
     ) -> tuple[int, int, dict[str, int], list[uuid.UUID]]:
+        """upsert + 按 daily_budget 截断新插入。
+
+        daily_budget：
+            - None  → 不限制（manual URL 路径默认）
+            - int   → 每插入 1 条新 issue 减 1；到 0 跳出循环，剩余新 issue 计入
+                      skipped["daily_cap"]（reused 不消耗预算）
+        外层 caller（如 from_target）应在 repo 间用返回的 new_count 同步减自己的
+        预算变量来决定要不要继续下一个 repo。
+        """
         skipped: dict[str, int] = {}
         new_count = 0
         reused_count = 0
         new_issue_ids: list[uuid.UUID] = []
+        budget = daily_budget  # 局部副本，避免改入参语义模糊
 
         for gh_issue in gh_issues:
             if gh_issue.is_pull_request:
@@ -570,6 +644,10 @@ class CrawlerService:
             issue = existing.scalar_one_or_none()
             if issue is not None:
                 reused_count += 1
+                continue
+            # 4.x: 触顶后只对"新插入"截断；后续仍可能命中 reused，不再做 INSERT
+            if budget is not None and budget <= 0:
+                skipped["daily_cap"] = skipped.get("daily_cap", 0) + 1
                 continue
             issue = Issue(
                 repository_id=repo.id,
@@ -588,6 +666,8 @@ class CrawlerService:
             await self._s.flush()
             new_issue_ids.append(issue.id)
             new_count += 1
+            if budget is not None:
+                budget -= 1
 
         # 2.2 修正：enqueue_now=True（manual URL 路径，小批量，commit 快）保留旧行为；
         # 2.2 from_target 路径设 False，让 caller 在 commit 后批量 enqueue 避免 race

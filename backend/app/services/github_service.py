@@ -24,7 +24,17 @@ _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
 class GitHubServiceError(Exception):
-    pass
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def is_bad_credentials_error(exc: BaseException) -> bool:
+    """Return True for GitHub auth failures caused by an invalid token."""
+    if isinstance(exc, GitHubServiceError) and exc.status_code == 401:
+        return True
+    text = str(exc).lower()
+    return "401" in text and "bad credentials" in text
 
 
 class GitHubService:
@@ -39,6 +49,15 @@ class GitHubService:
             dev_token=s.github_dev_token.get_secret_value() if s.github_dev_token else None,
             token=s.github_token.get_secret_value() if s.github_token else None,
         )
+
+    @classmethod
+    def from_tokens(
+        cls,
+        *,
+        dev_token: str | None,
+        token: str | None = None,
+    ) -> "GitHubService":
+        return cls(dev_token=dev_token, token=token)
 
     # ---- fork ----
 
@@ -67,7 +86,8 @@ class GitHubService:
             )
             if resp.status_code not in (200, 202):
                 raise GitHubServiceError(
-                    f"fork failed: {resp.status_code} {resp.text[:200]}"
+                    f"fork failed: {resp.status_code} {resp.text[:200]}",
+                    status_code=resp.status_code,
                 )
             fork_data = resp.json()
             forked_full_name: str = fork_data["full_name"]

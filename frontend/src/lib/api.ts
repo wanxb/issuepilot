@@ -13,6 +13,7 @@ import type {
   ManualSubmitRequest,
   ManualSubmitResponse,
   PRClosedAction,
+  StalledAction,
 } from "@/lib/types";
 
 export class ApiError extends Error {
@@ -101,6 +102,19 @@ export const api = {
   ): Promise<IssueListItem> {
     return request<IssueListItem>(
       `/api/v1/issues/${issueId}/pr-closed-decide`,
+      {
+        method: "POST",
+        body: JSON.stringify({ action }),
+      },
+    );
+  },
+
+  stalledDecide(
+    issueId: string,
+    action: StalledAction,
+  ): Promise<IssueListItem> {
+    return request<IssueListItem>(
+      `/api/v1/issues/${issueId}/stalled-decide`,
       {
         method: "POST",
         body: JSON.stringify({ action }),

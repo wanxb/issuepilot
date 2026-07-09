@@ -8,6 +8,25 @@
 #   - api_key_env 指向 .env 中的变量名，避免密钥直接落盘
 #
 # PoC 阶段（里程碑 1.0）只用 agent_b；A 和 C 保留默认即可。
+#
+# ----------------------------------------------------------------------------
+# extra_headers（4.x）：注入额外 HTTP header
+# ----------------------------------------------------------------------------
+# 用途：当 base_url 指向第三方中转代理，且代理按 User-Agent / x-app /
+#       anthropic-beta 等 header 过滤"Claude Code 客户端"时使用。
+# 值支持 ${ENV_VAR} 占位符（token 类放 .env，不要硬编码 yaml）。
+#
+# Claude Code 客户端 header 模板（复制到对应 agent 下）：
+#   extra_headers:
+#     User-Agent: "claude-cli/2.1.185 (external, cli)"
+#     x-app: "cli"
+#     anthropic-beta: "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14"
+#     anthropic-dangerous-direct-browser-access: "true"
+#     # 中转使用单独的客户端识别 token 时：
+#     # X-Proxy-Auth: "${PROXY_CC_TOKEN}"
+#
+# ⚠️ 直连 Anthropic 官方 API 时**不要**配置 extra_headers — 伪装客户端身份
+# 违反官方 ToS。该配置项仅用于自托管中转 / 第三方代理。
 # ============================================================================
 
 agents:
